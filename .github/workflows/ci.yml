@@ -1,0 +1,220 @@
+# SPDX-FileCopyrightText: None
+# SPDX-License-Identifier: CC0-1.0
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    name: Extra checks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+
+      - name: Retrieve Mix Dependencies Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps
+          key: ${{ runner.os }}-29-1.20-mix-${{ hashFiles('mix.lock') }}
+
+      - run: mix deps.get
+      - run: mix compile
+      - run: mix docs
+      - run: mix format --check-formatted
+      - run: mix deps.unlock --check-unused
+      - run: mix hex.build
+      - run: mix credo -a
+      - run: mix dialyzer
+
+  linux:
+    runs-on: ubuntu-latest
+    name: Linux / OTP ${{ matrix.beam.otp }} / Elixir ${{ matrix.beam.elixir }}
+    strategy:
+      matrix:
+        beam:
+          - { otp: '29', elixir: '1.20' }
+          - { otp: '28', elixir: '1.19' }
+          - { otp: '28', elixir: '1.18' }
+          - { otp: '27', elixir: '1.17' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ matrix.beam.otp }}
+          elixir-version: ${{ matrix.beam.elixir }}
+
+      - name: Retrieve tty0tty Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tty0tty-cache
+        with:
+          path: tty0tty
+          key: tty0tty
+
+      - name: Install tty0tty
+        if: steps.tty0tty-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/freemed/tty0tty.git
+
+      - name: Set up tty0tty
+        run: |
+          cd tty0tty/module
+          make
+          sudo cp tty0tty.ko "/lib/modules/$(uname -r)/kernel/drivers/misc/"
+          sudo depmod
+          sudo modprobe tty0tty
+          sudo chmod 666 /dev/tnt*
+
+      - name: Retrieve Mix Dependencies Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: mix-cache
+        with:
+          path: deps
+          key: ${{ runner.os }}-${{ matrix.beam.otp }}-${{ matrix.beam.elixir }}-mix-${{ hashFiles('mix.lock') }}
+
+      - name: Install Mix dependencies
+        if: steps.mix-cache.outputs.cache-hit != 'true'
+        run: mix deps.get
+
+      - name: mix test
+        run: CIRCUITS_UART_PORT1=tnt0 CIRCUITS_UART_PORT2=tnt1 mix test
+
+  windows:
+    runs-on: blacksmith-2vcpu-windows-2025
+    name: Windows 2025 / OTP 29 / Elixir 1.20
+    env:
+      ImageOS: win25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+
+      - name: Retrieve com0com Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: com0com-cache
+        with:
+          path: com0com
+          key: com0com
+
+      - name: Install com0com
+        if: steps.com0com-cache.outputs.cache-hit != 'true'
+        run: |
+          $Url = 'https://sourceforge.net/projects/signed-drivers/files/com0com/v3.0/com0com-3.0.0.0-i386-and-x64-signed.zip/download'
+
+          mkdir com0com | cd
+
+          curl --location $Url --output com0com.zip --silent
+          7z e com0com.zip amd64/* -r | Out-Null
+
+          $cert = (Get-AuthenticodeSignature 'com0com.sys').SignerCertificate
+          Export-Certificate -Cert $cert -FilePath com0com.cer
+
+      - name: Set up com0com
+        run: |
+          cd com0com
+          Import-Certificate -FilePath com0com.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+          ./setupc.exe --silent install - -
+
+      - name: Install Mix dependencies
+        run: mix deps.get
+
+      - name: mix test
+        run: |
+          $Env:CIRCUITS_UART_PORT1 = 'CNCA0'
+          $Env:CIRCUITS_UART_PORT2 = 'CNCB0'
+          mix test
+
+  reuse:
+    runs-on: ubuntu-latest
+    name: REUSE
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+
+  # Merges dependency update PRs after every other job passes:
+  #
+  # - Dependabot PRs that only change mix.lock
+  # - Dependabot's grouped minor and patch GitHub Actions updates, which only
+  #   change files in .github/workflows
+  # - Renovate PRs that only change the OTP and Elixir versions in
+  #   .github/workflows/release.yml, once the Release workflow's dry run passes
+  #
+  # Any other PR, including a major GitHub Actions update, is left for review.
+  automerge:
+    needs: [checks, linux, windows, reuse]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge tested dependency updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          prs=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq '.[] |
+            select(.state == "open" and .head.sha == env.SHA) |
+            "\(.number) \(.user.login) \(.head.ref)"')
+
+          while read -r -u 3 pr author branch; do
+            case "$author/$branch" in
+              "dependabot[bot]/dependabot/github_actions/github-actions-"*)
+                allowed='^\.github/workflows/[^/]+\.ya?ml$' ;;
+              "dependabot[bot]/"*) allowed='^mix\.lock$' ;;
+              "renovate[bot]/"*) allowed='^\.github/workflows/release\.yml$' ;;
+              *) continue ;;
+            esac
+
+            files=$(gh api --paginate "repos/$GH_REPO/pulls/$pr/files" --jq '.[].filename')
+            if [ -z "$files" ] || grep -qvE "$allowed" <<< "$files"; then
+              echo "PR #$pr changes ${files//$'\n'/ }, so it needs a review"
+              continue
+            fi
+
+            if grep -qx '\.github/workflows/release\.yml' <<< "$files"; then
+              run=$(gh run list --workflow release.yml --commit "$SHA" --event pull_request \
+                --json databaseId --jq '.[0].databaseId // empty')
+              if [ -z "$run" ]; then
+                echo "PR #$pr changes release.yml, but there's no Release dry run for $SHA"
+                exit 1
+              fi
+              if ! gh run watch "$run" --compact --exit-status; then
+                echo "PR #$pr failed the Release dry run, so it needs a review"
+                continue
+              fi
+            fi
+
+            gh pr merge "$pr" --rebase --match-head-commit "$SHA"
+          done 3<<< "$prs"
