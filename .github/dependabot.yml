@@ -6,9 +6,25 @@ updates:
   directory: "/"
   schedule:
     interval: daily
+  cooldown:
+    default-days: 7
   open-pull-requests-limit: 10
-  ignore:
-  - dependency-name: ex_doc
-    versions:
-    - 0.24.0
-    - 0.24.1
+  groups:
+    dev-dependencies:
+      dependency-type: development
+      update-types: [patch, minor]
+    patch-versions:
+      dependency-type: production
+      update-types: [patch]
+    minor-versions:
+      dependency-type: production
+      update-types: [minor]
+- package-ecosystem: github-actions
+  directory: "/"
+  schedule:
+    interval: weekly
+  cooldown:
+    default-days: 7
+  groups:
+    github-actions:
+      update-types: [minor, patch]
